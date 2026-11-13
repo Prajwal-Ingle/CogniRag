@@ -1,0 +1,52 @@
+# Python & Virtual Environments
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+.venv/
+**/venv/
+**/.venv/
+**/__pycache__/
+.pytest_cache/
+**/.pytest_cache/
+
+# Local Storage, Vector Indexes & SQLite DBs
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+**/storage/uploads/*
+!**/storage/uploads/.gitkeep
+**/storage/indexes/*
+!**/storage/indexes/.gitkeep
+**/storage/metadata/*
+!**/storage/metadata/.gitkeep
+**/storage/*.db
+**/storage/*.db-journal
+
+# Node & Frontend Build
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+.dist/
+*.local
+
+# Environment variables & API keys (Security)
+.env
+.env.*
+**/.env
+**/.env.*
+!.env.example
+!**/.env.example
+
+# IDE & OS
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
