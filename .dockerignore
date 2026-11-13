@@ -1,0 +1,12 @@
+.git
+.agents
+node_modules
+**/node_modules
+venv
+**/venv
+__pycache__
+**/*.pyc
+.pytest_cache
+storage/uploads/*
+storage/indexes/*
+storage/*.db
