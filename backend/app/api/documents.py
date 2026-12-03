@@ -61,6 +61,11 @@ def process_document_background(document_id: str, file_path: str, filename: str)
         except Exception:
             pass
     finally:
+        if settings.DELETE_UPLOADED_FILE_AFTER_INGEST and file_path and os.path.exists(file_path):
+            try:
+                os.remove(file_path)
+            except Exception:
+                pass
         db.close()
 
 
@@ -125,15 +130,24 @@ async def upload_documents(
             file_type=ext.replace(".", ""),
             status="Uploaded"
         )
-        created_documents.append(DocumentResponse.model_validate(doc_record))
 
-        # Schedule asynchronous ingestion
-        background_tasks.add_task(
-            process_document_background,
-            document_id=doc_id,
-            file_path=str(dest_path),
-            filename=filename
-        )
+        if settings.SYNC_INGESTION:
+            # Serverless platforms (e.g. Vercel) terminate background tasks once response is sent
+            process_document_background(
+                document_id=doc_id,
+                file_path=str(dest_path),
+                filename=filename
+            )
+            refreshed = repo.get_by_id(doc_id)
+            created_documents.append(DocumentResponse.model_validate(refreshed or doc_record))
+        else:
+            created_documents.append(DocumentResponse.model_validate(doc_record))
+            background_tasks.add_task(
+                process_document_background,
+                document_id=doc_id,
+                file_path=str(dest_path),
+                filename=filename
+            )
 
     return created_documents
 

@@ -51,10 +51,10 @@ export const DiagnosticsModal: React.FC<DiagnosticsModalProps> = ({
               <div className="w-2.5 h-2.5 rounded-full bg-emerald-500 ring-4 ring-emerald-500/20" />
               <div>
                 <span className="font-medium text-[#0d0d0d] dark:text-white block">
-                  Backend Engine
+                  AI API Gateway
                 </span>
                 <span className="text-[11px] text-black/45 dark:text-white/45">
-                  {health?.status === 'healthy' ? 'FastAPI daemon running' : 'Connecting to localhost:8000...'}
+                  {health?.status === 'healthy' ? 'Serverless Gemini proxy ready' : 'Connecting to API endpoint...'}
                 </span>
               </div>
             </div>
@@ -71,9 +71,9 @@ export const DiagnosticsModal: React.FC<DiagnosticsModalProps> = ({
                 <span>Vector Index</span>
               </div>
               <p className="font-semibold text-sm text-[#0d0d0d] dark:text-white">
-                {health?.indexed_vectors_count ?? totalChunks} vectors
+                {totalChunks} vectors
               </p>
-              <p className="text-[11px] text-black/40 dark:text-white/40">FAISS IndexFlatIP</p>
+              <p className="text-[11px] text-black/40 dark:text-white/40">In-browser session</p>
             </div>
 
             <div className="p-3.5 rounded-2xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#252525] space-y-1">
@@ -81,10 +81,10 @@ export const DiagnosticsModal: React.FC<DiagnosticsModalProps> = ({
                 <Cpu className="w-3.5 h-3.5" />
                 <span>Embedding Model</span>
               </div>
-              <p className="font-medium text-xs text-[#0d0d0d] dark:text-white truncate" title={health?.embedding_model || 'all-MiniLM-L6-v2'}>
-                {health?.embedding_model || 'all-MiniLM-L6-v2'}
+              <p className="font-medium text-xs text-[#0d0d0d] dark:text-white truncate" title={health?.embedding_model || 'gemini-embedding-001'}>
+                {health?.embedding_model || 'gemini-embedding-001'}
               </p>
-              <p className="text-[11px] text-black/40 dark:text-white/40">384-dim vectors</p>
+              <p className="text-[11px] text-black/40 dark:text-white/40">768-dim cosine</p>
             </div>
 
             <div className="p-3.5 rounded-2xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#252525] space-y-1">
@@ -93,7 +93,7 @@ export const DiagnosticsModal: React.FC<DiagnosticsModalProps> = ({
                 <span>Generative AI</span>
               </div>
               <p className="font-medium text-xs text-[#0d0d0d] dark:text-white truncate">
-                {health?.gemini_model || 'gemini-1.5-flash'}
+                {health?.gemini_model || 'gemini-3.5-flash-lite'}
               </p>
               <div className="flex items-center gap-1 text-[11px] text-emerald-600 dark:text-emerald-400">
                 <ShieldCheck className="w-3 h-3" />

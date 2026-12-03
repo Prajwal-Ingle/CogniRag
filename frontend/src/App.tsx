@@ -117,13 +117,14 @@ export const App: React.FC = () => {
   // File Upload Handler
   const handleUploadFiles = async (files: File[]) => {
     try {
-      showNotification(`Uploading ${files.length} document(s)...`, 'info');
+      showNotification(`Extracting & indexing ${files.length} document(s) in browser...`, 'info');
       await api.uploadDocuments(files);
-      showNotification('Upload complete. Indexing vector embeddings in background.', 'success');
-      await fetchDocuments();
-      await fetchHealth();
+      showNotification('Documents indexed in browser session.', 'success');
     } catch (err: any) {
       showNotification(err.message || 'Upload failed', 'error');
+    } finally {
+      await fetchDocuments();
+      await fetchHealth();
     }
   };
 

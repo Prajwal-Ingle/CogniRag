@@ -52,10 +52,12 @@ class SemanticRetriever:
         # 1. Embed query
         query_vector = self.embedding_service.embed_query(cleaned_query)
 
-        # 2. Search FAISS index
-        # If document filtering is needed, retrieve more candidates then filter
-        search_k = k * 3 if filter_document_id else k
-        raw_results = self.vector_store.search(query_vector, top_k=search_k)
+        # 2. Search vector store (pgvector supports SQL-side filtering; FAISS filters post-search)
+        if filter_document_id and hasattr(self.vector_store, "_ensure_schema"):
+            raw_results = self.vector_store.search(query_vector, top_k=k, filter_document_id=filter_document_id)
+        else:
+            search_k = k * 3 if filter_document_id else k
+            raw_results = self.vector_store.search(query_vector, top_k=search_k)
 
         # 3. Filter and construct RetrievedChunk objects
         chunks: List[RetrievedChunk] = []

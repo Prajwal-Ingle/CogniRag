@@ -74,13 +74,16 @@ def health_check():
     vector store, and Gemini API configuration.
     """
     vector_store = get_vector_store()
+    embedding_svc = get_embedding_service()
     gemini_svc = get_gemini_service()
 
     return {
         "status": "healthy",
         "app_name": settings.APP_NAME,
         "version": settings.APP_VERSION,
-        "embedding_model": settings.EMBEDDING_MODEL_NAME,
+        "embedding_provider": embedding_svc.provider,
+        "embedding_model": embedding_svc.model_name,
+        "vector_store": "pgvector" if settings.is_postgres else "faiss",
         "indexed_vectors_count": vector_store.count(),
         "gemini_model": settings.GEMINI_MODEL,
         "gemini_api_configured": gemini_svc.is_configured(),

@@ -28,9 +28,10 @@ class GeminiService:
     )
 
     FALLBACK_MODELS = [
-        "gemini-3.8-flash",
+        "gemini-3.5-flash-lite",
         "gemini-3.5-flash",
-        "gemini-3.1-flash-lite",
+        "gemini-3.8-flash",
+        "gemini-flash-latest",
         "gemini-2.5-flash-lite",
         "gemini-3.7-flash"
     ]
@@ -48,10 +49,11 @@ class GeminiService:
                 self._client = None
 
     def is_configured(self) -> bool:
-        if self.api_key is not None:
-            return bool(self.api_key.strip())
-        key = settings.GEMINI_API_KEY or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or ""
-        return bool(key and key.strip())
+        key = self.api_key if self.api_key is not None else (
+            settings.GEMINI_API_KEY or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or ""
+        )
+        cleaned = (key or "").strip()
+        return bool(cleaned and cleaned != "your_gemini_api_key_here")
 
     def generate_answer(
         self,

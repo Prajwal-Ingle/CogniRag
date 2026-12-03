@@ -4,9 +4,14 @@ import shutil
 import threading
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
-import faiss
 import numpy as np
 from pydantic import BaseModel
+from sqlalchemy import text
+
+try:
+    import faiss
+except ImportError:  # pragma: no cover - slim cloud deploys omit faiss-cpu
+    faiss = None
 
 from app.config import settings
 from app.services.text_chunker import DocumentChunk
@@ -22,6 +27,40 @@ class VectorMetadata(BaseModel):
     chunk_index: int
     content: str
     token_count: int = 0
+
+
+class _NumpyIndexWrapper:
+    """Minimal in-memory fallback matching the FAISS IndexIDMap2 calls when faiss is unavailable."""
+
+    def __init__(self, dimension: int):
+        self.dimension = dimension
+        self.ids: List[int] = []
+        self.vectors = np.empty((0, dimension), dtype=np.float32)
+
+    @property
+    def ntotal(self) -> int:
+        return len(self.ids)
+
+    def add_with_ids(self, embeddings: np.ndarray, ids_arr: np.ndarray) -> None:
+        if len(ids_arr) == 0:
+            return
+        self.ids.extend(int(i) for i in ids_arr)
+        self.vectors = np.vstack([self.vectors, embeddings.astype(np.float32)]) if self.vectors.size else embeddings.astype(np.float32)
+
+    def search(self, query_vector: np.ndarray, k: int) -> Tuple[np.ndarray, np.ndarray]:
+        if self.ntotal == 0 or k <= 0:
+            return np.empty((1, 0), dtype=np.float32), np.empty((1, 0), dtype=np.int64)
+        scores = np.dot(self.vectors, query_vector[0].astype(np.float32))
+        top_idx = np.argsort(scores)[::-1][:k]
+        top_scores = scores[top_idx].astype(np.float32)
+        top_ids = np.array([self.ids[i] for i in top_idx], dtype=np.int64)
+        return np.expand_dims(top_scores, axis=0), np.expand_dims(top_ids, axis=0)
+
+    def remove_ids(self, remove_arr: np.ndarray) -> None:
+        to_remove = set(int(i) for i in remove_arr)
+        keep_mask = [i for i, vid in enumerate(self.ids) if vid not in to_remove]
+        self.ids = [self.ids[i] for i in keep_mask]
+        self.vectors = self.vectors[keep_mask] if keep_mask else np.empty((0, self.dimension), dtype=np.float32)
 
 
 class VectorStore:
@@ -73,8 +112,10 @@ class VectorStore:
             self._load()
             self._initialized = True
 
-    def _create_empty_index(self) -> faiss.IndexIDMap2:
-        return faiss.IndexIDMap2(faiss.IndexFlatIP(self.dimension))
+    def _create_empty_index(self):
+        if faiss is not None:
+            return faiss.IndexIDMap2(faiss.IndexFlatIP(self.dimension))
+        return _NumpyIndexWrapper(self.dimension)
 
     def add_chunks(
         self,
@@ -186,12 +227,16 @@ class VectorStore:
 
     def _save(self) -> None:
         """
-        Persists FAISS index and metadata atomically with backup copies.
+        Persists index and metadata atomically with backup copies.
         """
         try:
-            # 1. Save FAISS index atomically
+            # 1. Save index atomically
             tmp_index = self.index_dir / "faiss.index.tmp"
-            faiss.write_index(self.index, str(tmp_index))
+            if faiss is not None:
+                faiss.write_index(self.index, str(tmp_index))
+            else:
+                with open(tmp_index, "wb") as f:
+                    np.savez(f, ids=np.array(self.index.ids, dtype=np.int64), vectors=self.index.vectors)
 
             if self.index_file.exists():
                 shutil.copy2(self.index_file, self.index_dir / "faiss.index.bak")
@@ -215,9 +260,18 @@ class VectorStore:
             logger.error(f"Failed to persist vector store: {e}")
             raise
 
+    def _read_index_file(self, path: Path):
+        if faiss is not None:
+            return faiss.read_index(str(path))
+        wrapper = _NumpyIndexWrapper(self.dimension)
+        with np.load(path) as data:
+            wrapper.ids = [int(i) for i in data["ids"]]
+            wrapper.vectors = data["vectors"].astype(np.float32)
+        return wrapper
+
     def _load(self) -> None:
         """
-        Loads persisted FAISS index and metadata, recovering from backup if needed.
+        Loads persisted index and metadata, recovering from backup if needed.
         """
         with self.lock:
             if not self.index_file.exists() or not self.metadata_file.exists():
@@ -225,7 +279,7 @@ class VectorStore:
                 return
 
             try:
-                self.index = faiss.read_index(str(self.index_file))
+                self.index = self._read_index_file(self.index_file)
                 with open(self.metadata_file, "r", encoding="utf-8") as f:
                     data = json.load(f)
                     self._next_id = data.get("next_id", 1)
@@ -244,7 +298,7 @@ class VectorStore:
 
         if bak_index.exists() and bak_meta.exists():
             try:
-                self.index = faiss.read_index(str(bak_index))
+                self.index = self._read_index_file(bak_index)
                 with open(bak_meta, "r", encoding="utf-8") as f:
                     data = json.load(f)
                     self._next_id = data.get("next_id", 1)
@@ -252,7 +306,6 @@ class VectorStore:
                         int(k): VectorMetadata(**v) for k, v in data.get("metadata", {}).items()
                     }
                 logger.info("Successfully recovered vector store from backup.")
-                # Restore to main paths
                 shutil.copy2(bak_index, self.index_file)
                 shutil.copy2(bak_meta, self.metadata_file)
                 return
@@ -277,5 +330,184 @@ class VectorStore:
             logger.info("Vector store cleared.")
 
 
-def get_vector_store() -> VectorStore:
+def _vector_to_pg_literal(vec: np.ndarray) -> str:
+    return "[" + ",".join(f"{float(v):.8f}" for v in vec.tolist()) + "]"
+
+
+class PgVectorStore:
+    """
+    PostgreSQL + pgvector persistent vector store for stateless cloud deployments
+    (e.g., Neon or Supabase Postgres paired with Render/Vercel).
+    """
+
+    _instance: Optional["PgVectorStore"] = None
+    _singleton_lock: threading.Lock = threading.Lock()
+
+    def __new__(cls, *args, **kwargs):
+        if not cls._instance:
+            with cls._singleton_lock:
+                if not cls._instance:
+                    cls._instance = super(PgVectorStore, cls).__new__(cls)
+                    cls._instance._initialized = False
+        return cls._instance
+
+    def __init__(self, dimension: Optional[int] = None):
+        if self._initialized:
+            return
+        with self._singleton_lock:
+            if self._initialized:
+                return
+            self.dimension = dimension or settings.EMBEDDING_DIMENSION
+            self._ensure_schema()
+            self._initialized = True
+
+    def _ensure_schema(self) -> None:
+        from app.database.connection import engine
+
+        with engine.begin() as conn:
+            conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+            conn.execute(text(f"""
+                CREATE TABLE IF NOT EXISTS document_chunks (
+                    id BIGSERIAL PRIMARY KEY,
+                    chunk_id VARCHAR(128) NOT NULL,
+                    document_id VARCHAR(36) NOT NULL,
+                    filename VARCHAR(255) NOT NULL,
+                    page_number INTEGER NOT NULL,
+                    chunk_index INTEGER NOT NULL,
+                    content TEXT NOT NULL,
+                    token_count INTEGER DEFAULT 0,
+                    embedding vector({self.dimension}) NOT NULL
+                )
+            """))
+            conn.execute(text(
+                "CREATE INDEX IF NOT EXISTS ix_document_chunks_doc_id ON document_chunks (document_id)"
+            ))
+
+    def add_chunks(
+        self,
+        chunks: List[DocumentChunk],
+        embeddings: np.ndarray
+    ) -> List[int]:
+        if not chunks:
+            return []
+        if len(chunks) != embeddings.shape[0]:
+            raise ValueError(f"Chunks count ({len(chunks)}) does not match embeddings rows ({embeddings.shape[0]})")
+
+        from app.database.connection import engine
+
+        assigned_ids: List[int] = []
+        insert_sql = text("""
+            INSERT INTO document_chunks
+                (chunk_id, document_id, filename, page_number, chunk_index, content, token_count, embedding)
+            VALUES
+                (:chunk_id, :document_id, :filename, :page_number, :chunk_index, :content, :token_count, CAST(:embedding AS vector))
+            RETURNING id
+        """)
+
+        with engine.begin() as conn:
+            for chunk, vec in zip(chunks, embeddings):
+                res = conn.execute(
+                    insert_sql,
+                    {
+                        "chunk_id": chunk.chunk_id,
+                        "document_id": chunk.document_id,
+                        "filename": chunk.filename,
+                        "page_number": chunk.page_number,
+                        "chunk_index": chunk.chunk_index,
+                        "content": chunk.content,
+                        "token_count": chunk.token_count,
+                        "embedding": _vector_to_pg_literal(vec),
+                    }
+                )
+                assigned_ids.append(int(res.scalar_one()))
+
+        logger.info(f"Persisted {len(assigned_ids)} chunks to pgvector.")
+        return assigned_ids
+
+    def search(
+        self,
+        query_vector: np.ndarray,
+        top_k: int = 4,
+        filter_document_id: Optional[str] = None
+    ) -> List[Tuple[VectorMetadata, float]]:
+        from app.database.connection import engine
+
+        vec_literal = _vector_to_pg_literal(np.asarray(query_vector, dtype=np.float32).reshape(-1))
+        where_clause = "WHERE document_id = :doc_id" if filter_document_id else ""
+        sql = text(f"""
+            SELECT
+                id, chunk_id, document_id, filename, page_number, chunk_index, content, token_count,
+                1 - (embedding <=> CAST(:query_vec AS vector)) AS score
+            FROM document_chunks
+            {where_clause}
+            ORDER BY embedding <=> CAST(:query_vec AS vector)
+            LIMIT :top_k
+        """)
+        params: Dict[str, object] = {"query_vec": vec_literal, "top_k": top_k}
+        if filter_document_id:
+            params["doc_id"] = filter_document_id
+
+        with engine.connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+
+        results: List[Tuple[VectorMetadata, float]] = []
+        for row in rows:
+            meta = VectorMetadata(
+                vector_id=int(row.id),
+                chunk_id=row.chunk_id,
+                document_id=row.document_id,
+                filename=row.filename,
+                page_number=row.page_number,
+                chunk_index=row.chunk_index,
+                content=row.content,
+                token_count=row.token_count or 0,
+            )
+            results.append((meta, float(row.score)))
+        return results
+
+    def delete_document(self, document_id: str) -> int:
+        from app.database.connection import engine
+
+        with engine.begin() as conn:
+            res = conn.execute(
+                text("DELETE FROM document_chunks WHERE document_id = :doc_id"),
+                {"doc_id": document_id}
+            )
+            deleted = int(res.rowcount or 0)
+        logger.info(f"Removed {deleted} pgvector chunks for document {document_id}.")
+        return deleted
+
+    def count(self) -> int:
+        from app.database.connection import engine
+
+        with engine.connect() as conn:
+            return int(conn.execute(text("SELECT COUNT(*) FROM document_chunks")).scalar() or 0)
+
+    def get_document_chunk_count(self, document_id: str) -> int:
+        from app.database.connection import engine
+
+        with engine.connect() as conn:
+            return int(
+                conn.execute(
+                    text("SELECT COUNT(*) FROM document_chunks WHERE document_id = :doc_id"),
+                    {"doc_id": document_id}
+                ).scalar() or 0
+            )
+
+    def _save(self) -> None:
+        # Persisted on write in PostgreSQL
+        return
+
+    def clear(self) -> None:
+        from app.database.connection import engine
+
+        with engine.begin() as conn:
+            conn.execute(text("TRUNCATE TABLE document_chunks RESTART IDENTITY"))
+        logger.info("Cleared pgvector document_chunks table.")
+
+
+def get_vector_store():
+    if settings.is_postgres:
+        from app.services.embedding_service import get_embedding_service
+        return PgVectorStore(dimension=get_embedding_service().dimension)
     return VectorStore()

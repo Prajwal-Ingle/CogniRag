@@ -1,6 +1,6 @@
-from pathlib import Path
+import threading
 from typing import Generator
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import sessionmaker, Session
 
 from app.config import settings
@@ -18,33 +18,52 @@ engine = create_engine(
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
+_init_lock = threading.Lock()
+_db_initialized = False
+
 
 def init_db() -> None:
     """
-    Initializes database tables and applies lightweight schema migrations.
+    Initializes database tables (SQLite or PostgreSQL) and applies lightweight schema migrations.
     """
-    logger.info("Initializing SQLite database tables...")
+    global _db_initialized
+    db_kind = "PostgreSQL" if settings.is_postgres else "SQLite"
+    logger.info(f"Initializing {db_kind} database tables...")
+
+    if settings.is_postgres:
+        with engine.begin() as conn:
+            conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+
     Base.metadata.create_all(bind=engine)
 
     # Safe migration: ensure client_id column exists on conversations table
     try:
-        with engine.connect() as conn:
-            result = conn.execute(text("PRAGMA table_info(conversations)"))
-            columns = [row[1] for row in result.fetchall()]
-            if "client_id" not in columns:
-                logger.info("Migrating schema: adding client_id column to conversations table...")
+        inspector = inspect(engine)
+        columns = [col["name"] for col in inspector.get_columns("conversations")]
+        if "client_id" not in columns:
+            logger.info("Migrating schema: adding client_id column to conversations table...")
+            with engine.begin() as conn:
                 conn.execute(text("ALTER TABLE conversations ADD COLUMN client_id VARCHAR(64)"))
-                conn.commit()
     except Exception as e:
         logger.warning(f"Database schema check notice: {e}")
 
+    _db_initialized = True
     logger.info("Database initialized successfully.")
+
+
+def ensure_db_initialized() -> None:
+    if _db_initialized:
+        return
+    with _init_lock:
+        if not _db_initialized:
+            init_db()
 
 
 def get_db() -> Generator[Session, None, None]:
     """
     FastAPI dependency that yields a database session.
     """
+    ensure_db_initialized()
     db = SessionLocal()
     try:
         yield db

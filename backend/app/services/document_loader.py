@@ -2,7 +2,16 @@ import os
 from pathlib import Path
 from typing import List, Optional
 from pydantic import BaseModel
-import pymupdf
+
+try:
+    import pymupdf
+except ImportError:  # pragma: no cover - lightweight cloud runtime uses pypdf
+    pymupdf = None
+
+try:
+    from pypdf import PdfReader
+except ImportError:  # pragma: no cover
+    PdfReader = None
 
 from app.utils.logging import logger
 
@@ -55,6 +64,14 @@ class DocumentLoader:
     @classmethod
     def _extract_pdf(cls, file_path: Path, filename: str) -> ExtractedDocument:
         logger.info(f"Extracting PDF text from {file_path}")
+        if pymupdf is not None:
+            return cls._extract_pdf_pymupdf(file_path, filename)
+        if PdfReader is not None:
+            return cls._extract_pdf_pypdf(file_path, filename)
+        raise DocumentLoaderError("No PDF extraction library installed (requires pymupdf or pypdf).")
+
+    @classmethod
+    def _extract_pdf_pymupdf(cls, file_path: Path, filename: str) -> ExtractedDocument:
         try:
             doc = pymupdf.open(file_path)
         except Exception as e:
@@ -78,7 +95,6 @@ class DocumentLoader:
 
             doc.close()
 
-            # Ensure we have at least one page even if empty
             if not pages:
                 pages.append(ExtractedPage(page_number=1, text=""))
 
@@ -91,6 +107,37 @@ class DocumentLoader:
         except Exception as e:
             if not doc.is_closed:
                 doc.close()
+            raise DocumentLoaderError(f"Failed during PDF text extraction: {str(e)}") from e
+
+    @classmethod
+    def _extract_pdf_pypdf(cls, file_path: Path, filename: str) -> ExtractedDocument:
+        try:
+            reader = PdfReader(str(file_path))
+        except Exception as e:
+            logger.error(f"Failed to open PDF with pypdf {file_path}: {e}")
+            raise DocumentLoaderError(f"Corrupted or invalid PDF file: {str(e)}") from e
+
+        try:
+            pages: List[ExtractedPage] = []
+            for page_index, page in enumerate(reader.pages):
+                page_num = page_index + 1
+                try:
+                    text = page.extract_text() or ""
+                except Exception as page_err:
+                    logger.warning(f"Error reading page {page_num} of {filename}: {page_err}")
+                    text = ""
+                pages.append(ExtractedPage(page_number=page_num, text=text))
+
+            if not pages:
+                pages.append(ExtractedPage(page_number=1, text=""))
+
+            return ExtractedDocument(
+                filename=filename,
+                file_type="pdf",
+                total_pages=len(pages),
+                pages=pages
+            )
+        except Exception as e:
             raise DocumentLoaderError(f"Failed during PDF text extraction: {str(e)}") from e
 
     @classmethod
